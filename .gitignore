@@ -1,0 +1,5 @@
+.env
+.agent-work/
+*.test
+/caddy/caddy
+/test/e2e/.work/

@@ -1,0 +1,51 @@
+{
+	admin off
+	auto_https off
+	# ingress_alias は handle の分岐より先に実行し、変数 ingress.* を設定させる
+	order ingress_alias before handle
+}
+
+# cloudflared から受ける入口（http）
+:80 {
+	log {
+		output stdout
+		# Cloudflare Access の認証情報（JWT とメールアドレス）はログに残さない
+		format filter {
+			wrap json
+			request>headers>Cf-Access-Jwt-Assertion delete
+			request>headers>Cf-Access-Authenticated-User-Email delete
+		}
+	}
+
+	ingress_alias {
+		domain {$INGRESS_DOMAIN}
+	}
+
+	# 自マシン宛て: 自機の Traefik へ http で渡し、Host を内側の名前へ書き換える
+	@self vars {http.vars.ingress.machine} {$MACHINE_NAME}
+	handle @self {
+		reverse_proxy {$TRAEFIK_UPSTREAM} {
+			header_up Host {http.vars.ingress.inner}
+		}
+	}
+
+	# 他マシン宛て: RFC1918 の IP だけを https で中継する
+	handle {
+		reverse_proxy {
+			dynamic ingress_lan {
+				domain {$INGRESS_DOMAIN}
+			}
+			transport http {
+				tls
+				tls_server_name {http.vars.ingress.inner}
+				keepalive off
+			}
+			header_up Host {http.vars.ingress.inner}
+		}
+	}
+}
+
+# cloudflared ラッパーの疎通確認専用（ホストへ公開しない）
+:8081 {
+	respond "ok" 200
+}
