@@ -1,6 +1,6 @@
 # home-ingress
 
-自宅の各マシンのサービスを、外出先のブラウザから認証付きで開けるようにするための cloudflared + Caddy のスタックです。各マシンに同じ Compose を置き、違うのは自マシンの名前だけです。
+自宅の各マシンのサービスを、外出先のブラウザから認証付きで開けるようにするための cloudflared + Caddy のスタックです。各マシンに同じ Compose を置きます。
 
 この README では、ドメインに `example.com`、マシン名に `machine1`・`machine2` のような仮の名前を使います。
 
@@ -8,7 +8,7 @@
 
 経路は 2 本あります。
 
-- 外から：ブラウザ → Cloudflare エッジ（TLS 終端と認証）→ Cloudflare Tunnel → どれかのマシンの cloudflared → そのマシンの Caddy → 自マシンの Traefik、または他マシンの受け口 → サービス
+- 外から：ブラウザ → Cloudflare エッジ（TLS 終端と認証）→ Cloudflare Tunnel → どれかのマシンの cloudflared → そのマシンの Caddy → 宛先のマシンの Traefik（自マシン・他マシンとも同じ中継）→ サービス
 - 家の中から：端末 → DNS（`{マシン}` と `*.{マシン}` が LAN の IP を指す）→ そのマシンの Traefik → サービス。Cloudflare のエッジは通りません
 
 このリポジトリが担うのは、外からの経路のうち、各マシンの cloudflared と Caddy です。Cloudflare 側の設定（トンネル、認証、DNS）と、Traefik は含みません。
@@ -30,8 +30,7 @@
 
 ### 中継
 
-- 自マシン宛て：自機の Traefik の `web-internal` へ http で渡します。Host は内側の名前に書き換えます
-- 他マシン宛て：`{マシン}.example.com` を DNS で引き、解決した IP が RFC1918 の範囲（`10/8`、`172.16/12`、`192.168/16`）にあるものだけへ、https で中継します。範囲の外（Cloudflare のプロキシの IP など）しか返らない名前、存在しないマシン名は、中継せずに 503 を返します。SNI と Host は内側の名前です
+自マシン宛ても他マシン宛ても、`{マシン}.example.com` を DNS で引き、解決した IP が RFC1918 の範囲（`10/8`、`172.16/12`、`192.168/16`）にあるものだけへ、https で中継します。範囲の外（Cloudflare のプロキシの IP など）しか返らない名前、存在しないマシン名は、中継せずに 503 を返します。SNI と Host は内側の名前です。内側の名前で開けるサービスは、サービス側に追加の設定をしなくても、外側の名前で開けます
 
 解釈できない名前（ドメイン直下の 1 ラベルでない、ハイフンが無い、など）は 404 です。
 
@@ -41,10 +40,10 @@
 |---|---|
 | ブラウザ ⇔ Cloudflare エッジ | TLS（エッジが終端） |
 | エッジ ⇔ cloudflared | トンネルの暗号化接続 |
-| cloudflared → Caddy、Caddy → 自機 Traefik | http（同一マシン内だけ） |
-| Caddy → 他機の受け口 | TLS（相手が `*.{マシン}.example.com` の証明書で終端） |
+| cloudflared → Caddy | http（同一マシン内だけ） |
+| Caddy → Traefik（自機・他機とも） | TLS（相手が `*.{マシン}.example.com` の証明書で終端） |
 
-LAN をまたぐ区間は必ず TLS です。証明書を持つのは Cloudflare エッジと各マシンの Traefik だけで、Caddy と cloudflared は持ちません。
+Caddy から先の区間は必ず TLS です。証明書を持つのは Cloudflare エッジと各マシンの Traefik だけで、Caddy と cloudflared は持ちません。
 
 ## コンテナ
 
@@ -52,7 +51,7 @@ LAN をまたぐ区間は必ず TLS です。証明書を持つのは Cloudflare
 |---|---|---|
 | `cloudflared` | トンネルのコネクタ。起動ラッパーが Caddy の疎通を見て、届かなくなったら cloudflared を止める | `ghcr.io/tomacheese/home-ingress-cloudflared` |
 | `caddy` | 名前の解釈と振り分け。自作モジュール入り | `ghcr.io/tomacheese/home-ingress-caddy` |
-| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストへ反映する（有効にする 1 台だけ） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
+| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストの自分の出口の枠へ反映する（出口ごとに 1 台） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
 | `launcher-updater` | Cloudflare Access の App Launcher のブックマークを、トンネルの ingress ホスト名と各マシンの Traefik のルーターから同期する（有効にする 1 台だけ） | `ghcr.io/tomacheese/home-ingress-launcher-updater` |
 
 すべて Watchtower（`nicholas-fedor/watchtower`）の対象ラベル（`com.centurylinklabs.watchtower.enable=true`）を付けています。イメージは GitHub Actions が毎週作り直し、Caddy 本体と cloudflared の更新を取り込みます。
@@ -64,10 +63,7 @@ cloudflared のイメージは、公式イメージのバイナリを alpine に
 ### 前提
 
 - Docker と Docker Compose
-- Traefik が同じマシンで動いていて、次を満たしていること
-  - Caddy 専用のエントリポイント `web-internal` があり、ホストへポートを公開していない
-  - エントリポイント側で TLS を有効にし（`http.tls`）、ルーター側には `tls` のラベルを付けない
-  - Caddy と共有する外部ネットワーク `ingress` に参加している
+- Traefik が各マシンで動いていて、`websecure` をマシンの LAN の IP の 443 で受け、`*.{マシン}.example.com` の証明書で応答すること。Caddy のコンテナから、自マシンの LAN の IP の 443 へ届くこと
 - Cloudflare 側で、トンネルの作成、トンネルの ingress（`*.example.com` → `http://caddy:80`）、ワイルドカードの CNAME、アクセス制御が済んでいること
 
 ### 置き方
@@ -84,15 +80,14 @@ docker compose up -d
 
 | 変数 | 必須 | 説明 |
 |---|---|---|
-| `MACHINE_NAME` | はい | このマシンの名前（ハイフンを含めない） |
 | `INGRESS_DOMAIN` | はい | 管理するドメイン |
-| `TRAEFIK_UPSTREAM` | はい | 自機の Traefik の `web-internal`（`ingress` ネットワーク内の `名前:ポート`） |
 | `TUNNEL_TOKEN` | はい | Cloudflare Tunnel のトークン（全マシン共通） |
 | `CADDY_HEALTH_URL` | いいえ | ラッパーが疎通を確認する URL。既定は `http://caddy:8081/` |
-| `COMPOSE_PROFILES` | いいえ | IP 更新を置く 1 台だけ `ip-updater`、ブックマーク同期を置く 1 台だけ `launcher-updater`（両方なら `ip-updater,launcher-updater`） |
+| `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater`、ブックマーク同期を置く 1 台だけ `launcher-updater`（両方なら `ip-updater,launcher-updater`） |
+| `EGRESS_ID` | IP 更新のみ | このマシンの出口の種類。`pppoe` または `ipoe` |
 | `CF_API_TOKEN` | IP 更新のみ | API トークン。権限は Zero Trust の Write だけにし、DNS の編集権限は付けない |
 | `CF_ACCOUNT_ID` | IP 更新・ブックマーク同期 | Cloudflare のアカウント ID |
-| `LIST_NAME` | いいえ | 差し替える IP リスト名。既定は `home_ip` |
+| `LIST_NAME` | いいえ | 更新する IP リスト名。既定は `home_ip` |
 | `INTERVAL_SECONDS` | いいえ | 更新の間隔（秒）。既定は 300 |
 | `LAUNCHER_CF_API_TOKEN` | ブックマーク同期のみ | Access のアプリの編集と、Cloudflare Tunnel の読み取りの権限を持つ API トークン。`CF_API_TOKEN` とは別にする |
 | `LAUNCHER_MACHINES` | いいえ | ブックマークの元データにする Traefik のマシン名（空白区切り）。既定は `tomapi nuts orange pine recpi` |
@@ -114,14 +109,29 @@ docker compose up -d
 
 トンネルのトークンは全マシンで共有です。漏れた疑いがあるときは、トンネルを作り直して全マシンのトークンを入れ替えてください。`.env` は `.gitignore` 済みで、リポジトリには入れません。
 
+### IP リストの枠
+
+自宅の出口は PPPoE と IPoE に分かれていて、公開 IPv4 が別です。IP リスト（`LIST_NAME`）には、出口ごとに 1 件ずつ `/32` で持たせます。アイテムのコメントで枠を決めます。
+
+| 出口 | `EGRESS_ID` | コメント |
+|---|---|---|
+| PPPoE（サーバー帯） | `pppoe` | `egress:pppoe` |
+| IPoE（個人の端末） | `ipoe` | `egress:ipoe` |
+
+- `ip-updater` は、自分の `EGRESS_ID` の枠だけを更新します。相手の枠と、どちらの枠でもないアイテムには触りません
+- 自分の枠が無いときは、検出した値と同じ値の無コメントのアイテムにコメントを付けて引き継ぎます。無ければ追加します
+- 引き継げなかった古い無コメントのアイテムは残ります。不要なら手で消してください
+- 配置は、PPPoE の出口のマシンに `EGRESS_ID=pppoe`、IPoE の出口のマシンに `EGRESS_ID=ipoe` を入れ、どちらも `COMPOSE_PROFILES=ip-updater` にします
+
 ### サービスの追加
 
-サービス側のコンテナに、内側の名前の Host ルールと、エントリポイント（`websecure` と `web-internal`）の Traefik ラベルを付けるだけです。Caddy と Cloudflare 側は触りません。旧名を残したいときは、DNS に旧名の CNAME（行き先は外側の名前）を 1 件足します。
+サービス側のコンテナに、内側の名前の Host ルールと、エントリポイント（`websecure`）の Traefik ラベルを付けるだけです。Caddy と Cloudflare 側は触りません。旧名を残したいときは、DNS に旧名の CNAME（行き先は外側の名前）を 1 件足します。
 
 ## 障害時の動き
 
 - Caddy だけが壊れたとき：ラッパーが cloudflared を止め、そのマシンのコネクタがトンネルから外れます。Caddy に届くようになれば、cloudflared を起動し直します
 - IP 更新に失敗したとき：リストは前回の値のまま残り、次の回に再試行します。公開 IPv4 の検出が 2 か所で一致しない回は、書き換えません
+- 検出した値を別の枠（または別のコメント付きアイテム）が持っているとき：リストは書き換えず、`error: ... is already held by another entry` をログに出します。リストを見て直してください
 - ブックマーク同期で、取得の一部に失敗したとき：その回は削除せず、取得できた分だけ作成します。次の回に再試行します
 - どのコネクタに着地するかは Cloudflare 側が決めます。Caddy のアクセスログ（標準出力の JSON）で、着地したコネクタを確認できます
 

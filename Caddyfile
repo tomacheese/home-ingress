@@ -1,8 +1,8 @@
 {
 	admin off
 	auto_https off
-	# ingress_alias は handle の分岐より先に実行し、変数 ingress.* を設定させる
-	order ingress_alias before handle
+	# ingress_alias は reverse_proxy より先に実行し、変数 ingress.* を設定させる
+	order ingress_alias before reverse_proxy
 }
 
 # cloudflared から受ける入口（http）
@@ -21,27 +21,17 @@
 		domain {$INGRESS_DOMAIN}
 	}
 
-	# 自マシン宛て: 自機の Traefik へ http で渡し、Host を内側の名前へ書き換える
-	@self vars {http.vars.ingress.machine} {$MACHINE_NAME}
-	handle @self {
-		reverse_proxy {$TRAEFIK_UPSTREAM} {
-			header_up Host {http.vars.ingress.inner}
+	# 自機宛ても他機宛ても同じ: RFC1918 の IP だけを https で中継する
+	reverse_proxy {
+		dynamic ingress_lan {
+			domain {$INGRESS_DOMAIN}
 		}
-	}
-
-	# 他マシン宛て: RFC1918 の IP だけを https で中継する
-	handle {
-		reverse_proxy {
-			dynamic ingress_lan {
-				domain {$INGRESS_DOMAIN}
-			}
-			transport http {
-				tls
-				tls_server_name {http.vars.ingress.inner}
-				keepalive off
-			}
-			header_up Host {http.vars.ingress.inner}
+		transport http {
+			tls
+			tls_server_name {http.vars.ingress.inner}
+			keepalive off
 		}
+		header_up Host {http.vars.ingress.inner}
 	}
 }
 
