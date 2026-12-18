@@ -52,7 +52,7 @@ LAN をまたぐ区間は必ず TLS です。証明書を持つのは Cloudflare
 |---|---|---|
 | `cloudflared` | トンネルのコネクタ。起動ラッパーが Caddy の疎通を見て、届かなくなったら cloudflared を止める | `ghcr.io/tomacheese/home-ingress-cloudflared` |
 | `caddy` | 名前の解釈と振り分け。自作モジュール入り | `ghcr.io/tomacheese/home-ingress-caddy` |
-| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストへ反映する（有効にする 1 台だけ） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
+| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストの自分の出口の枠へ反映する（出口ごとに 1 台） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
 
 すべて Watchtower（`nicholas-fedor/watchtower`）の対象ラベル（`com.centurylinklabs.watchtower.enable=true`）を付けています。イメージは GitHub Actions が毎週作り直し、Caddy 本体と cloudflared の更新を取り込みます。
 
@@ -88,13 +88,28 @@ docker compose up -d
 | `TRAEFIK_UPSTREAM` | はい | 自機の Traefik の `web-internal`（`ingress` ネットワーク内の `名前:ポート`） |
 | `TUNNEL_TOKEN` | はい | Cloudflare Tunnel のトークン（全マシン共通） |
 | `CADDY_HEALTH_URL` | いいえ | ラッパーが疎通を確認する URL。既定は `http://caddy:8081/` |
-| `COMPOSE_PROFILES` | いいえ | IP 更新を置く 1 台だけ `ip-updater` |
+| `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater` |
+| `EGRESS_ID` | IP 更新のみ | このマシンの出口の種類。`pppoe` または `ipoe` |
 | `CF_API_TOKEN` | IP 更新のみ | API トークン。権限は Zero Trust の Write だけにし、DNS の編集権限は付けない |
 | `CF_ACCOUNT_ID` | IP 更新のみ | Cloudflare のアカウント ID |
-| `LIST_NAME` | いいえ | 差し替える IP リスト名。既定は `home_ip` |
+| `LIST_NAME` | いいえ | 更新する IP リスト名。既定は `home_ip` |
 | `INTERVAL_SECONDS` | いいえ | 更新の間隔（秒）。既定は 300 |
 
 トンネルのトークンは全マシンで共有です。漏れた疑いがあるときは、トンネルを作り直して全マシンのトークンを入れ替えてください。`.env` は `.gitignore` 済みで、リポジトリには入れません。
+
+### IP リストの枠
+
+自宅の出口は PPPoE と IPoE に分かれていて、公開 IPv4 が別です。IP リスト（`LIST_NAME`）には、出口ごとに 1 件ずつ `/32` で持たせます。アイテムのコメントで枠を決めます。
+
+| 出口 | `EGRESS_ID` | コメント |
+|---|---|---|
+| PPPoE（サーバー帯） | `pppoe` | `egress:pppoe` |
+| IPoE（個人の端末） | `ipoe` | `egress:ipoe` |
+
+- `ip-updater` は、自分の `EGRESS_ID` の枠だけを更新します。相手の枠と、どちらの枠でもないアイテムには触りません
+- 自分の枠が無いときは、検出した値と同じ値の無コメントのアイテムにコメントを付けて引き継ぎます。無ければ追加します
+- 引き継げなかった古い無コメントのアイテムは残ります。不要なら手で消してください
+- 配置は、PPPoE の出口のマシンに `EGRESS_ID=pppoe`、IPoE の出口のマシンに `EGRESS_ID=ipoe` を入れ、どちらも `COMPOSE_PROFILES=ip-updater` にします
 
 ### サービスの追加
 
@@ -104,6 +119,7 @@ docker compose up -d
 
 - Caddy だけが壊れたとき：ラッパーが cloudflared を止め、そのマシンのコネクタがトンネルから外れます。Caddy に届くようになれば、cloudflared を起動し直します
 - IP 更新に失敗したとき：リストは前回の値のまま残り、次の回に再試行します。公開 IPv4 の検出が 2 か所で一致しない回は、書き換えません
+- 検出した値を別の枠（または別のコメント付きアイテム）が持っているとき：リストは書き換えず、`error: ... is already held by another entry` をログに出します。リストを見て直してください
 - どのコネクタに着地するかは Cloudflare 側が決めます。Caddy のアクセスログ（標準出力の JSON）で、着地したコネクタを確認できます
 
 ## トラブルシュートの入口
