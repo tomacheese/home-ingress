@@ -52,6 +52,7 @@ Caddy から先の区間は必ず TLS です。証明書を持つのは Cloudfla
 | `cloudflared` | トンネルのコネクタ。起動ラッパーが Caddy の疎通を見て、届かなくなったら cloudflared を止める | `ghcr.io/tomacheese/home-ingress-cloudflared` |
 | `caddy` | 名前の解釈と振り分け。自作モジュール入り | `ghcr.io/tomacheese/home-ingress-caddy` |
 | `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストの自分の出口の枠へ反映する（出口ごとに 1 台） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
+| `launcher-updater` | Cloudflare Access の App Launcher のブックマークを、トンネルの ingress ホスト名と各マシンの Traefik のルーターから同期する（有効にする 1 台だけ） | `ghcr.io/tomacheese/home-ingress-launcher-updater` |
 
 すべて Watchtower（`nicholas-fedor/watchtower`）の対象ラベル（`com.centurylinklabs.watchtower.enable=true`）を付けています。イメージは GitHub Actions が毎週作り直し、Caddy 本体と cloudflared の更新を取り込みます。
 
@@ -82,12 +83,29 @@ docker compose up -d
 | `INGRESS_DOMAIN` | はい | 管理するドメイン |
 | `TUNNEL_TOKEN` | はい | Cloudflare Tunnel のトークン（全マシン共通） |
 | `CADDY_HEALTH_URL` | いいえ | ラッパーが疎通を確認する URL。既定は `http://caddy:8081/` |
-| `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater` |
+| `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater`、ブックマーク同期を置く 1 台だけ `launcher-updater`（両方なら `ip-updater,launcher-updater`） |
 | `EGRESS_ID` | IP 更新のみ | このマシンの出口の種類。`pppoe` または `ipoe` |
 | `CF_API_TOKEN` | IP 更新のみ | API トークン。権限は Zero Trust の Write だけにし、DNS の編集権限は付けない |
-| `CF_ACCOUNT_ID` | IP 更新のみ | Cloudflare のアカウント ID |
+| `CF_ACCOUNT_ID` | IP 更新・ブックマーク同期 | Cloudflare のアカウント ID |
 | `LIST_NAME` | いいえ | 更新する IP リスト名。既定は `home_ip` |
 | `INTERVAL_SECONDS` | いいえ | 更新の間隔（秒）。既定は 300 |
+| `LAUNCHER_CF_API_TOKEN` | ブックマーク同期のみ | Access のアプリの編集と、Cloudflare Tunnel の読み取りの権限を持つ API トークン。`CF_API_TOKEN` とは別にする |
+| `LAUNCHER_MACHINES` | いいえ | ブックマークの元データにする Traefik のマシン名（空白区切り）。既定は `tomapi nuts orange pine recpi` |
+| `LAUNCHER_INTERVAL_SECONDS` | いいえ | ブックマーク同期の間隔（秒）。既定は 600 |
+
+### App Launcher のブックマーク同期
+
+`launcher-updater` は、次の 2 つの和集合を、Cloudflare Access の App Launcher のブックマークに同期します。
+
+- 全トンネルの ingress ホスト名（ブックマークの名前はトンネル名）
+- `LAUNCHER_MACHINES` の各マシンの Traefik（`https://traefik.{マシン}.{ドメイン}/api/http/routers`）のルーターの `Host` から作る外側の名前 `{サービス}-{マシン}.{ドメイン}`（ブックマークの名前は `{サービス}-{マシン}`）。内側の名前 `{サービス}.{マシン}.{ドメイン}` だけを対象にし、`{マシン}.{ドメイン}` 自体のようにサービス部分が無い名前、`HostRegexp` は対象外です
+
+削除は、どちらの集合にも無いブックマークだけです。トンネル一覧、既存ブックマーク一覧、いずれかの Traefik の取得に失敗した回は、何も削除しません（既存ブックマーク一覧の取得に失敗した回は、作成もしません）。
+
+次の点に注意してください。
+
+- 置くのは 1 台だけです。複数台で動かすと、作成が競合します
+- トンネルの ingress ホスト名だけを正とする従来のスクリプトを同時に動かさないでください。Traefik 由来のブックマークを「トンネルに無い」として消し、作成と削除を繰り返します
 
 トンネルのトークンは全マシンで共有です。漏れた疑いがあるときは、トンネルを作り直して全マシンのトークンを入れ替えてください。`.env` は `.gitignore` 済みで、リポジトリには入れません。
 
@@ -114,6 +132,7 @@ docker compose up -d
 - Caddy だけが壊れたとき：ラッパーが cloudflared を止め、そのマシンのコネクタがトンネルから外れます。Caddy に届くようになれば、cloudflared を起動し直します
 - IP 更新に失敗したとき：リストは前回の値のまま残り、次の回に再試行します。公開 IPv4 の検出が 2 か所で一致しない回は、書き換えません
 - 検出した値を別の枠（または別のコメント付きアイテム）が持っているとき：リストは書き換えず、`error: ... is already held by another entry` をログに出します。リストを見て直してください
+- ブックマーク同期で、取得の一部に失敗したとき：その回は削除せず、取得できた分だけ作成します。次の回に再試行します
 - どのコネクタに着地するかは Cloudflare 側が決めます。Caddy のアクセスログ（標準出力の JSON）で、着地したコネクタを確認できます
 
 ## トラブルシュートの入口
@@ -122,6 +141,7 @@ docker compose up -d
 docker compose logs caddy          # アクセスログ（JSON）
 docker compose logs cloudflared    # ラッパーの状態の遷移（疎通の断・復旧）と cloudflared のログ
 docker compose logs ip-updater     # 更新・失敗の 1 行ログ
+docker compose logs launcher-updater  # 作成・削除・失敗の 1 行ログと、回ごとの要約
 ```
 
 ## Caddy モジュール（`caddy/`）
@@ -137,5 +157,6 @@ docker compose logs ip-updater     # 更新・失敗の 1 行ログ
 cd caddy && go vet ./... && go test ./... -race
 sh cloudflared/test.sh
 sh ip-updater/test.sh
+sh launcher-updater/test.sh
 sh test/e2e/run.sh   # ダミー DNS を使った結合確認（Docker が必要）
 ```
