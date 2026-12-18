@@ -1,0 +1,57 @@
+# ローカルでの結合確認用。ダミー DNS・自機の Traefik 役・他マシン役を立て、本番と同じ Caddyfile（検証だけ外したもの）を試す。
+name: home-ingress-e2e
+
+services:
+  dns:
+    image: alpine:latest
+    command: sh -c "apk add --no-cache dnsmasq >/dev/null && exec dnsmasq -k --conf-file=/etc/dnsmasq.conf"
+    volumes:
+      - ./dnsmasq.conf:/etc/dnsmasq.conf:ro
+    networks:
+      e2e:
+        ipv4_address: 10.99.0.2
+
+  self:
+    image: traefik/whoami:latest
+    networks:
+      e2e:
+        ipv4_address: 10.99.0.3
+
+  peer:
+    image: python:3-alpine
+    command: python3 /peer.py
+    volumes:
+      - ./peer.py:/peer.py:ro
+      - ./.work/cert.pem:/cert.pem:ro
+      - ./.work/key.pem:/key.pem:ro
+    networks:
+      e2e:
+        ipv4_address: 10.99.0.4
+
+  caddy:
+    image: home-ingress-caddy:test
+    dns:
+      - 10.99.0.2
+    environment:
+      MACHINE_NAME: machine1
+      INGRESS_DOMAIN: example.com
+      TRAEFIK_UPSTREAM: 10.99.0.3:80
+    volumes:
+      - ./.work/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on: [dns, self, peer]
+    networks:
+      e2e:
+        ipv4_address: 10.99.0.5
+
+  client:
+    image: curlimages/curl:latest
+    entrypoint: ["sleep", "infinity"]
+    networks:
+      e2e:
+        ipv4_address: 10.99.0.6
+
+networks:
+  e2e:
+    ipam:
+      config:
+        - subnet: 10.99.0.0/24

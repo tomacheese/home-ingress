@@ -1,0 +1,48 @@
+services:
+  cloudflared:
+    image: ghcr.io/tomacheese/home-ingress-cloudflared:latest
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN is required}
+      CADDY_HEALTH_URL: ${CADDY_HEALTH_URL:-http://caddy:8081/}
+    networks:
+      - ingress
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  caddy:
+    image: ghcr.io/tomacheese/home-ingress-caddy:latest
+    restart: unless-stopped
+    # Pi-hole に依存せず、公開リゾルバで {マシン}.{ドメイン} を引く
+    dns:
+      - 1.1.1.1
+    environment:
+      MACHINE_NAME: ${MACHINE_NAME:?MACHINE_NAME is required}
+      INGRESS_DOMAIN: ${INGRESS_DOMAIN:?INGRESS_DOMAIN is required}
+      TRAEFIK_UPSTREAM: ${TRAEFIK_UPSTREAM:?TRAEFIK_UPSTREAM is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - ingress
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  # 公開 IPv4 を追随させる 1 台だけで有効にする（.env に COMPOSE_PROFILES=ip-updater）
+  ip-updater:
+    image: ghcr.io/tomacheese/home-ingress-ip-updater:latest
+    profiles:
+      - ip-updater
+    restart: unless-stopped
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      LIST_NAME: ${LIST_NAME:-home_ip}
+      INTERVAL_SECONDS: ${INTERVAL_SECONDS:-300}
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+networks:
+  # Traefik と共有する外部ネットワーク（事前に作成しておく）
+  ingress:
+    external: true
+    name: ingress
