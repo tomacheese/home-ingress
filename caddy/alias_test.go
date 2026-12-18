@@ -115,46 +115,67 @@ func TestAliasValidate(t *testing.T) {
 	if (&Alias{}).Validate() == nil {
 		t.Fatal("empty domain must be rejected")
 	}
-	for _, sp := range []map[string]string{
-		{"-bad": "cinnamon"},
-		{"proxmox-cinnamon": "bad.machine"},
-		{"Proxmox-Cinnamon": "cinnamon"},
+	for _, ov := range []map[string]string{
+		{"a.b.example.com": "machine1.example.com"},        // 外側が 1 ラベルでない
+		{"legacy.evil.com": "machine1.example.com"},        // 外側がドメインの外
+		{"legacy.example.com": "machine1.evil.com"},        // 内側がドメインの外
+		{"legacy.example.com": "a.b.machine1.example.com"}, // 内側が 3 階層以上
+		{"legacy.example.com": "example.com"},              // 内側がマシン名を持たない
+		{"legacy.example.com": "-x.example.com"},           // 不正なラベル
 	} {
-		if (&Alias{Domain: "example.com", Special: sp}).Validate() == nil {
-			t.Errorf("special %v must be rejected", sp)
+		if (&Alias{Domain: "example.com", Overrides: ov}).Validate() == nil {
+			t.Errorf("overrides %v must be rejected", ov)
 		}
 	}
 }
 
-func TestAliasSpecial(t *testing.T) {
-	a, calls := newAlias(t, map[string]string{"proxmox-cinnamon.example.com": "x-machine1.example.com"})
-	a.Special = map[string]string{"proxmox-cinnamon": "cinnamon"}
-	m, s, i, st := serve(a, "Proxmox-Cinnamon.example.com:80")
-	if m != "cinnamon" || s != "" || i != "cinnamon.example.com" || st != 200 {
-		t.Fatalf("got %q %q %q %d", m, s, i, st)
+func TestAliasOverrides(t *testing.T) {
+	a, calls := newAlias(t, map[string]string{"legacy.example.com": "svc-machine2.example.com"})
+	a.Overrides = map[string]string{
+		"legacy.example.com":   "machine1.example.com",     // サービス名の無い形
+		"odd-name.example.com": "app.machine2.example.com", // 通常の規則なら別の解釈になる名前
+	}
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ host, machine, inner string }{
+		{"Legacy.example.com:80", "machine1", "machine1.example.com"},
+		{"odd-name.example.com", "machine2", "app.machine2.example.com"},
+	}
+	for _, c := range cases {
+		m, s, i, st := serve(a, c.host)
+		if m != c.machine || s != "" || i != c.inner || st != 200 {
+			t.Errorf("%s: got %q %q %q %d", c.host, m, s, i, st)
+		}
 	}
 	if *calls != 0 {
-		t.Fatalf("CNAME lookups for a special name = %d, want 0", *calls)
+		t.Fatalf("CNAME lookups for an override = %d, want 0", *calls)
 	}
-	// 表に無い名前は従来どおり
+	// 対応付けが無い名前は従来どおり
 	if m, s, _, st := serve(a, "foo-machine1.example.com"); m != "machine1" || s != "foo" || st != 200 {
-		t.Fatalf("non-special: got %q %q %d", m, s, st)
+		t.Fatalf("not overridden: got %q %q %d", m, s, st)
 	}
 }
 
-func TestAliasSpecialCaddyfile(t *testing.T) {
+func TestAliasOverridesCaddyfile(t *testing.T) {
 	parse := func(src string) (*Alias, error) {
 		a := &Alias{}
 		return a, a.UnmarshalCaddyfile(caddyfile.NewTestDispenser(src))
 	}
-	a, err := parse("ingress_alias {\n domain example.com\n special proxmox-cinnamon cinnamon\n}")
-	if err != nil || a.Special["proxmox-cinnamon"] != "cinnamon" {
-		t.Fatalf("got %v, %v", a.Special, err)
+	a, err := parse("ingress_alias {\n domain example.com\n overrides Legacy.example.com=machine1.example.com,odd-name.example.com=app.machine2.example.com,\n}")
+	if err != nil || len(a.Overrides) != 2 || a.Overrides["legacy.example.com"] != "machine1.example.com" {
+		t.Fatalf("got %v, %v", a.Overrides, err)
+	}
+	// 環境変数が空のとき、引数は無い
+	if a, err = parse("ingress_alias {\n domain example.com\n overrides\n}"); err != nil || len(a.Overrides) != 0 {
+		t.Fatalf("empty: got %v, %v", a.Overrides, err)
 	}
 	for _, src := range []string{
-		"ingress_alias {\n special proxmox-cinnamon\n}",
-		"ingress_alias {\n special a b c\n}",
-		"ingress_alias {\n special a-b c\n special a-b d\n}",
+		"ingress_alias {\n overrides a.example.com\n}",
+		"ingress_alias {\n overrides a.example.com=\n}",
+		"ingress_alias {\n overrides =b.example.com\n}",
+		"ingress_alias {\n overrides a.example.com=b.example.com c.example.com=d.example.com\n}",
+		"ingress_alias {\n overrides a.example.com=b.example.com,A.example.com=c.example.com\n}",
 	} {
 		if _, err := parse(src); err == nil {
 			t.Errorf("%q must be rejected", src)

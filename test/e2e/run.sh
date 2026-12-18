@@ -61,9 +61,11 @@ expect svc-public.example.com ' 503$'
 expect old.example.com 'sni=svc\.machine2\.example\.com host=svc\.machine2\.example\.com .* 200$'
 # (5) CNAME が無く、最後のハイフンで分割した先のマシンが存在しない
 expect my-old-name.example.com ' 503$'
-# (6) 特例: proxmox-cinnamon はマシン自体の名前 cinnamon へ中継する（サービス名 proxmox ではない）
-expect proxmox-cinnamon.example.com 'sni=cinnamon\.example\.com host=cinnamon\.example\.com .* 200$'
-# (7) 解釈できない名前
+# (6) 対応付け（HOST_OVERRIDES）: サービス名の無い内側の名前へ。SNI と Host は内側の名前
+expect legacy.example.com 'sni=machine1\.example\.com host=machine1\.example\.com .* 200$'
+# (7) 対応付け: 通常の規則なら 503 になる名前が、内側の名前（サービス付き）へ中継される
+expect odd-name.example.com 'sni=app\.machine2\.example\.com host=app\.machine2\.example\.com .* 200$'
+# (8) 解釈できない名前
 expect nohyphen.example.com ' 404$'
 expect a.b.example.com ' 404$'
 expect evil.com ' 404$'
