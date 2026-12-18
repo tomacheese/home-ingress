@@ -17,9 +17,7 @@ services:
     dns:
       - 1.1.1.1
     environment:
-      MACHINE_NAME: ${MACHINE_NAME:?MACHINE_NAME is required}
       INGRESS_DOMAIN: ${INGRESS_DOMAIN:?INGRESS_DOMAIN is required}
-      TRAEFIK_UPSTREAM: ${TRAEFIK_UPSTREAM:?TRAEFIK_UPSTREAM is required}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     networks:
@@ -43,7 +41,7 @@ services:
       - com.centurylinklabs.watchtower.enable=true
 
 networks:
-  # Traefik と共有する外部ネットワーク（事前に作成しておく）
+  # cloudflared と Caddy が使う外部ネットワーク（事前に作成しておく）
   ingress:
     external: true
     name: ingress

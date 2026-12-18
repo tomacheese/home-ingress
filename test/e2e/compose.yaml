@@ -1,4 +1,4 @@
-# ローカルでの結合確認用。ダミー DNS・自機の Traefik 役・他マシン役を立て、本番と同じ Caddyfile（検証だけ外したもの）を試す。
+# ローカルでの結合確認用。ダミー DNS・HTTPS の受け口役（自機・他機とも同じ peer）を立て、本番と同じ Caddyfile（検証だけ外したもの）を試す。
 name: home-ingress-e2e
 
 services:
@@ -10,12 +10,6 @@ services:
     networks:
       e2e:
         ipv4_address: 10.99.0.2
-
-  self:
-    image: traefik/whoami:latest
-    networks:
-      e2e:
-        ipv4_address: 10.99.0.3
 
   peer:
     image: python:3-alpine
@@ -33,12 +27,10 @@ services:
     dns:
       - 10.99.0.2
     environment:
-      MACHINE_NAME: machine1
       INGRESS_DOMAIN: example.com
-      TRAEFIK_UPSTREAM: 10.99.0.3:80
     volumes:
       - ./.work/Caddyfile:/etc/caddy/Caddyfile:ro
-    depends_on: [dns, self, peer]
+    depends_on: [dns, peer]
     networks:
       e2e:
         ipv4_address: 10.99.0.5
