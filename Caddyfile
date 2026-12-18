@@ -19,6 +19,9 @@
 
 	ingress_alias {
 		domain {$INGRESS_DOMAIN}
+		# 通常の規則（最後のハイフンで {サービス}-{マシン}）に従わない名前。
+		# Proxmox のダッシュボードは cinnamon.{ドメイン}（ホストの受け口）へ中継する
+		special proxmox-cinnamon cinnamon
 	}
 
 	# 自機宛ても他機宛ても同じ: RFC1918 の IP だけを https で中継する

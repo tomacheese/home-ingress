@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 )
 
@@ -113,5 +114,50 @@ func TestAliasNotFoundIsNoAlias(t *testing.T) {
 func TestAliasValidate(t *testing.T) {
 	if (&Alias{}).Validate() == nil {
 		t.Fatal("empty domain must be rejected")
+	}
+	for _, sp := range []map[string]string{
+		{"-bad": "cinnamon"},
+		{"proxmox-cinnamon": "bad.machine"},
+		{"Proxmox-Cinnamon": "cinnamon"},
+	} {
+		if (&Alias{Domain: "example.com", Special: sp}).Validate() == nil {
+			t.Errorf("special %v must be rejected", sp)
+		}
+	}
+}
+
+func TestAliasSpecial(t *testing.T) {
+	a, calls := newAlias(t, map[string]string{"proxmox-cinnamon.example.com": "x-machine1.example.com"})
+	a.Special = map[string]string{"proxmox-cinnamon": "cinnamon"}
+	m, s, i, st := serve(a, "Proxmox-Cinnamon.example.com:80")
+	if m != "cinnamon" || s != "" || i != "cinnamon.example.com" || st != 200 {
+		t.Fatalf("got %q %q %q %d", m, s, i, st)
+	}
+	if *calls != 0 {
+		t.Fatalf("CNAME lookups for a special name = %d, want 0", *calls)
+	}
+	// 表に無い名前は従来どおり
+	if m, s, _, st := serve(a, "foo-machine1.example.com"); m != "machine1" || s != "foo" || st != 200 {
+		t.Fatalf("non-special: got %q %q %d", m, s, st)
+	}
+}
+
+func TestAliasSpecialCaddyfile(t *testing.T) {
+	parse := func(src string) (*Alias, error) {
+		a := &Alias{}
+		return a, a.UnmarshalCaddyfile(caddyfile.NewTestDispenser(src))
+	}
+	a, err := parse("ingress_alias {\n domain example.com\n special proxmox-cinnamon cinnamon\n}")
+	if err != nil || a.Special["proxmox-cinnamon"] != "cinnamon" {
+		t.Fatalf("got %v, %v", a.Special, err)
+	}
+	for _, src := range []string{
+		"ingress_alias {\n special proxmox-cinnamon\n}",
+		"ingress_alias {\n special a b c\n}",
+		"ingress_alias {\n special a-b c\n special a-b d\n}",
+	} {
+		if _, err := parse(src); err == nil {
+			t.Errorf("%q must be rejected", src)
+		}
 	}
 }

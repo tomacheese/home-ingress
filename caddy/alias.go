@@ -3,6 +3,7 @@ package ingress
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -42,6 +43,9 @@ type Alias struct {
 	Domain string `json:"domain,omitempty"`
 	// CacheTTL は正引き結果を保持する時間。既定は 60 秒。
 	CacheTTL caddy.Duration `json:"cache_ttl,omitempty"`
+	// Special は通常の規則に従わない外側の名前のラベルと、その中継先のマシン名の対応。
+	// CNAME の正引きより先に評価し、内側の名前はマシン自体の名前 {マシン}.{ドメイン} にする。
+	Special map[string]string `json:"special,omitempty"`
 
 	lookupCNAME func(ctx context.Context, host string) (string, error)
 	now         func() time.Time
@@ -75,6 +79,11 @@ func (a *Alias) Provision(caddy.Context) error {
 func (a *Alias) Validate() error {
 	if a.Domain == "" {
 		return errors.New("ingress_alias: domain is required")
+	}
+	for label, machine := range a.Special {
+		if !validLabel(label) || !validLabel(machine) {
+			return fmt.Errorf("ingress_alias: invalid special %q -> %q", label, machine)
+		}
 	}
 	return nil
 }
@@ -113,6 +122,12 @@ func (a *Alias) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	if !ok {
 		return caddyhttp.Error(http.StatusNotFound, errors.New("host is not a single label under the domain"))
 	}
+	if machine, ok := a.Special[label]; ok {
+		ctx := r.Context()
+		caddyhttp.SetVar(ctx, "ingress.machine", machine)
+		caddyhttp.SetVar(ctx, "ingress.inner", machine+"."+a.Domain)
+		return next.ServeHTTP(w, r)
+	}
 	target, err := a.resolve(r.Context(), label+"."+a.Domain)
 	if err != nil {
 		return caddyhttp.Error(http.StatusBadGateway, err)
@@ -133,7 +148,7 @@ func (a *Alias) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	return next.ServeHTTP(w, r)
 }
 
-// UnmarshalCaddyfile は `ingress_alias { domain <ドメイン>; cache_ttl <期間> }` を読む。
+// UnmarshalCaddyfile は `ingress_alias { domain <ドメイン>; cache_ttl <期間>; special <ラベル> <マシン> }` を読む。
 func (a *Alias) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	d.Next()
 	if d.NextArg() {
@@ -155,6 +170,18 @@ func (a *Alias) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				return d.Errf("invalid cache_ttl: %v", err)
 			}
 			a.CacheTTL = caddy.Duration(v)
+		case "special":
+			var label, machine string
+			if !d.AllArgs(&label, &machine) {
+				return d.ArgErr()
+			}
+			if _, dup := a.Special[label]; dup {
+				return d.Errf("duplicate special %q", label)
+			}
+			if a.Special == nil {
+				a.Special = map[string]string{}
+			}
+			a.Special[label] = machine
 		default:
 			return d.Errf("unknown subdirective %q", d.Val())
 		}

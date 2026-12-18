@@ -23,10 +23,13 @@
 
 マシン名にハイフンは含めません。Caddy は受けた名前を次の順序で解釈します。
 
-1. その名前に CNAME レコードがあれば、旧名のエイリアスとして、CNAME の行き先（新しい外側の名前）を使う
-2. 行き先（または CNAME が無い名前そのもの）を、最後のハイフンで「サービス」と「マシン」に分ける
+1. Caddyfile の `special` に登録された名前（例：`proxmox-cinnamon`）は、規則に従わない特例として、その行き先のマシン自体の名前（`cinnamon.example.com`）へ中継する。SNI と Host もマシン自体の名前になる。CNAME は引かない
+2. その名前に CNAME レコードがあれば、旧名のエイリアスとして、CNAME の行き先（新しい外側の名前）を使う
+3. 行き先（または CNAME が無い名前そのもの）を、最後のハイフンで「サービス」と「マシン」に分ける
 
 この順序のため、ハイフンを含む旧名（例：`old-name.example.com` を `app-machine1.example.com` へ向ける CNAME）が、マシン名と誤って解釈されることはありません。
+
+特例は `Caddyfile` の `ingress_alias` の中に `special <ラベル> <マシン>` と 1 行書いて足します（全マシン共通）。`special` はイメージの新しい版が必要なので、先にイメージを更新し、次に `Caddyfile` を更新してください。順序が逆だと、Caddy が未知のサブディレクティブで起動に失敗します。
 
 ### 中継
 
@@ -148,7 +151,7 @@ docker compose logs launcher-updater  # 作成・削除・失敗の 1 行ログ�
 
 | モジュール | 役割 |
 |---|---|
-| `http.handlers.ingress_alias` | 受けた名前の CNAME を正引きしてエイリアスの行き先を求め、マシン名とサービス名を変数 `ingress.machine`・`ingress.service`・`ingress.inner` に設定する |
+| `http.handlers.ingress_alias` | 受けた名前の CNAME を正引きしてエイリアスの行き先を求め、マシン名とサービス名を変数 `ingress.machine`・`ingress.service`・`ingress.inner` に設定する。`special` に登録された名前は、CNAME を引かずにマシン自体の名前へ向ける |
 | `http.reverse_proxy.upstreams.ingress_lan` | dynamic upstreams。`{マシン}.{ドメイン}` を解決し、RFC1918 の範囲の IP だけを返す |
 
 どちらも結果をキャッシュします。開発とテストは次のとおりです。
