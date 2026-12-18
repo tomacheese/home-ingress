@@ -23,10 +23,25 @@
 
 マシン名にハイフンは含めません。Caddy は受けた名前を次の順序で解釈します。
 
-1. その名前に CNAME レコードがあれば、旧名のエイリアスとして、CNAME の行き先（新しい外側の名前）を使う
-2. 行き先（または CNAME が無い名前そのもの）を、最後のハイフンで「サービス」と「マシン」に分ける
+1. 環境変数 `HOST_OVERRIDES` に `外側の名前=内側の名前` の対応があれば、通常の解釈をせず、その内側の名前へ中継する。SNI と Host も内側の名前になる。CNAME は引かない
+2. その名前に CNAME レコードがあれば、旧名のエイリアスとして、CNAME の行き先（新しい外側の名前）を使う
+3. 行き先（または CNAME が無い名前そのもの）を、最後のハイフンで「サービス」と「マシン」に分ける
 
 この順序のため、ハイフンを含む旧名（例：`old-name.example.com` を `app-machine1.example.com` へ向ける CNAME）が、マシン名と誤って解釈されることはありません。
+
+### 名前の対応付け（`HOST_OVERRIDES`）
+
+規則に従わない外側の名前を、特定の内側の名前へ対応付けられます。`.env` の `HOST_OVERRIDES` に、`外側の名前=内側の名前` をカンマで並べます（空白は入れません。全マシン共通の値にします）。
+
+```sh
+HOST_OVERRIDES=legacy.example.com=machine1.example.com,odd-name.example.com=app.machine2.example.com
+```
+
+- 外側の名前は `{ラベル}.example.com`（1 階層）です
+- 内側の名前は `{マシン}.example.com` または `{サービス}.{マシン}.example.com` です。中継先の解決と、RFC1918 の範囲かどうかの判定は、通常の経路と同じです
+- 空なら、通常の解釈だけです。同じ外側の名前を 2 回書く、形が違う、ドメインの外の名前を書くと、Caddy は起動に失敗します
+- `HOST_OVERRIDES` は新しいイメージが必要です。先にイメージを更新し、次に `Caddyfile` と `compose.yaml` を更新してください。順序が逆だと、Caddy が未知のサブディレクティブで起動に失敗します
+- 具体的な値は配置の段階で各マシンの `.env` に入れ、リポジトリには書きません
 
 ### 中継
 
@@ -83,6 +98,7 @@ docker compose up -d
 | `INGRESS_DOMAIN` | はい | 管理するドメイン |
 | `TUNNEL_TOKEN` | はい | Cloudflare Tunnel のトークン（全マシン共通） |
 | `CADDY_HEALTH_URL` | いいえ | ラッパーが疎通を確認する URL。既定は `http://caddy:8081/` |
+| `HOST_OVERRIDES` | いいえ | 外側の名前から内側の名前への対応付け（`外側=内側` をカンマ区切り）。既定は空 |
 | `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater`、ブックマーク同期を置く 1 台だけ `launcher-updater`（両方なら `ip-updater,launcher-updater`） |
 | `EGRESS_ID` | IP 更新のみ | このマシンの出口の種類。`pppoe` または `ipoe` |
 | `CF_API_TOKEN` | IP 更新のみ | API トークン。権限は Zero Trust の Write だけにし、DNS の編集権限は付けない |
@@ -148,7 +164,7 @@ docker compose logs launcher-updater  # 作成・削除・失敗の 1 行ログ�
 
 | モジュール | 役割 |
 |---|---|
-| `http.handlers.ingress_alias` | 受けた名前の CNAME を正引きしてエイリアスの行き先を求め、マシン名とサービス名を変数 `ingress.machine`・`ingress.service`・`ingress.inner` に設定する |
+| `http.handlers.ingress_alias` | 受けた名前の CNAME を正引きしてエイリアスの行き先を求め、マシン名とサービス名を変数 `ingress.machine`・`ingress.service`・`ingress.inner` に設定する。`overrides`（`HOST_OVERRIDES`）に対応がある名前は、CNAME を引かずに対応先の内側の名前へ向ける |
 | `http.reverse_proxy.upstreams.ingress_lan` | dynamic upstreams。`{マシン}.{ドメイン}` を解決し、RFC1918 の範囲の IP だけを返す |
 
 どちらも結果をキャッシュします。開発とテストは次のとおりです。

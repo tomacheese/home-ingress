@@ -28,6 +28,7 @@ services:
       - 10.99.0.2
     environment:
       INGRESS_DOMAIN: example.com
+      HOST_OVERRIDES: legacy.example.com=machine1.example.com,odd-name.example.com=app.machine2.example.com
     volumes:
       - ./.work/Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on: [dns, peer]
