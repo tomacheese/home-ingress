@@ -1,6 +1,6 @@
 # home-ingress
 
-自宅の各マシンのサービスを、外出先のブラウザから認証付きで開けるようにするための cloudflared + Caddy のスタックです。各マシンに同じ Compose を置き、違うのは自マシンの名前だけです。
+自宅の各マシンのサービスを、外出先のブラウザから認証付きで開けるようにするための cloudflared + Caddy のスタックです。各マシンに同じ Compose を置きます。
 
 この README では、ドメインに `example.com`、マシン名に `machine1`・`machine2` のような仮の名前を使います。
 
@@ -8,7 +8,7 @@
 
 経路は 2 本あります。
 
-- 外から：ブラウザ → Cloudflare エッジ（TLS 終端と認証）→ Cloudflare Tunnel → どれかのマシンの cloudflared → そのマシンの Caddy → 自マシンの Traefik、または他マシンの受け口 → サービス
+- 外から：ブラウザ → Cloudflare エッジ（TLS 終端と認証）→ Cloudflare Tunnel → どれかのマシンの cloudflared → そのマシンの Caddy → 宛先のマシンの Traefik（自マシン・他マシンとも同じ中継）→ サービス
 - 家の中から：端末 → DNS（`{マシン}` と `*.{マシン}` が LAN の IP を指す）→ そのマシンの Traefik → サービス。Cloudflare のエッジは通りません
 
 このリポジトリが担うのは、外からの経路のうち、各マシンの cloudflared と Caddy です。Cloudflare 側の設定（トンネル、認証、DNS）と、Traefik は含みません。
@@ -30,8 +30,7 @@
 
 ### 中継
 
-- 自マシン宛て：自機の Traefik の `web-internal` へ http で渡します。Host は内側の名前に書き換えます
-- 他マシン宛て：`{マシン}.example.com` を DNS で引き、解決した IP が RFC1918 の範囲（`10/8`、`172.16/12`、`192.168/16`）にあるものだけへ、https で中継します。範囲の外（Cloudflare のプロキシの IP など）しか返らない名前、存在しないマシン名は、中継せずに 503 を返します。SNI と Host は内側の名前です
+自マシン宛ても他マシン宛ても、`{マシン}.example.com` を DNS で引き、解決した IP が RFC1918 の範囲（`10/8`、`172.16/12`、`192.168/16`）にあるものだけへ、https で中継します。範囲の外（Cloudflare のプロキシの IP など）しか返らない名前、存在しないマシン名は、中継せずに 503 を返します。SNI と Host は内側の名前です。内側の名前で開けるサービスは、サービス側に追加の設定をしなくても、外側の名前で開けます
 
 解釈できない名前（ドメイン直下の 1 ラベルでない、ハイフンが無い、など）は 404 です。
 
@@ -41,10 +40,10 @@
 |---|---|
 | ブラウザ ⇔ Cloudflare エッジ | TLS（エッジが終端） |
 | エッジ ⇔ cloudflared | トンネルの暗号化接続 |
-| cloudflared → Caddy、Caddy → 自機 Traefik | http（同一マシン内だけ） |
-| Caddy → 他機の受け口 | TLS（相手が `*.{マシン}.example.com` の証明書で終端） |
+| cloudflared → Caddy | http（同一マシン内だけ） |
+| Caddy → Traefik（自機・他機とも） | TLS（相手が `*.{マシン}.example.com` の証明書で終端） |
 
-LAN をまたぐ区間は必ず TLS です。証明書を持つのは Cloudflare エッジと各マシンの Traefik だけで、Caddy と cloudflared は持ちません。
+Caddy から先の区間は必ず TLS です。証明書を持つのは Cloudflare エッジと各マシンの Traefik だけで、Caddy と cloudflared は持ちません。
 
 ## コンテナ
 
@@ -63,10 +62,7 @@ cloudflared のイメージは、公式イメージのバイナリを alpine に
 ### 前提
 
 - Docker と Docker Compose
-- Traefik が同じマシンで動いていて、次を満たしていること
-  - Caddy 専用のエントリポイント `web-internal` があり、ホストへポートを公開していない
-  - エントリポイント側で TLS を有効にし（`http.tls`）、ルーター側には `tls` のラベルを付けない
-  - Caddy と共有する外部ネットワーク `ingress` に参加している
+- Traefik が各マシンで動いていて、`websecure` をマシンの LAN の IP の 443 で受け、`*.{マシン}.example.com` の証明書で応答すること。Caddy のコンテナから、自マシンの LAN の IP の 443 へ届くこと
 - Cloudflare 側で、トンネルの作成、トンネルの ingress（`*.example.com` → `http://caddy:80`）、ワイルドカードの CNAME、アクセス制御が済んでいること
 
 ### 置き方
@@ -83,9 +79,7 @@ docker compose up -d
 
 | 変数 | 必須 | 説明 |
 |---|---|---|
-| `MACHINE_NAME` | はい | このマシンの名前（ハイフンを含めない） |
 | `INGRESS_DOMAIN` | はい | 管理するドメイン |
-| `TRAEFIK_UPSTREAM` | はい | 自機の Traefik の `web-internal`（`ingress` ネットワーク内の `名前:ポート`） |
 | `TUNNEL_TOKEN` | はい | Cloudflare Tunnel のトークン（全マシン共通） |
 | `CADDY_HEALTH_URL` | いいえ | ラッパーが疎通を確認する URL。既定は `http://caddy:8081/` |
 | `COMPOSE_PROFILES` | いいえ | IP 更新を置く 1 台だけ `ip-updater` |
@@ -98,7 +92,7 @@ docker compose up -d
 
 ### サービスの追加
 
-サービス側のコンテナに、内側の名前の Host ルールと、エントリポイント（`websecure` と `web-internal`）の Traefik ラベルを付けるだけです。Caddy と Cloudflare 側は触りません。旧名を残したいときは、DNS に旧名の CNAME（行き先は外側の名前）を 1 件足します。
+サービス側のコンテナに、内側の名前の Host ルールと、エントリポイント（`websecure`）の Traefik ラベルを付けるだけです。Caddy と Cloudflare 側は触りません。旧名を残したいときは、DNS に旧名の CNAME（行き先は外側の名前）を 1 件足します。
 
 ## 障害時の動き
 

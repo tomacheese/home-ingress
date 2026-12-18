@@ -51,8 +51,8 @@ expect() { # expect HOST PATTERN
 	echo "ok: $1 -> $out"
 }
 
-# (1) 自マシン宛て: whoami が、内側の名前の Host を受ける
-expect svc-machine1.example.com 'Host: svc\.machine1\.example\.com .* 200$'
+# (1) 自機宛ても、他機宛てと同じ HTTPS 中継（SNI と Host が内側の名前）
+expect svc-machine1.example.com 'sni=svc\.machine1\.example\.com host=svc\.machine1\.example\.com .* 200$'
 # (2) 他マシン宛て: SNI と Host の両方が内側の名前
 expect svc-machine2.example.com 'sni=svc\.machine2\.example\.com host=svc\.machine2\.example\.com .* 200$'
 # (3) 公開 IP に解決されるマシンへは中継しない
