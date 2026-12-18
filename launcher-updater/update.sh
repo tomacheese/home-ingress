@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cloudflare Access の App Launcher のブックマークを同期する。
-# 望ましい集合は、全トンネルの ingress ホスト名（T）と、各マシンの Traefik のルーターから作る
+# 望ましい集合は、全トンネルの ingress ホスト名（T。ワイルドカードの `*` を含むものは除く）と、各マシンの Traefik のルーターから作る
 # {サービス}-{マシン}.{ドメイン}（R）の和。ブックマークの削除は、T にも R にも無いものだけ。
 # 取得に失敗した回は削除しない。
 set -u
@@ -110,7 +110,7 @@ sync_once() {
         while IFS="$(printf '\t')" read -r id name; do
             if cfg=$(api GET "/cfd_tunnel/$id/configurations") &&
                 printf '%s\n' "$cfg" | jq -e '.success == true' >/dev/null &&
-                hosts=$(printf '%s\n' "$cfg" | jq -r '.result.config.ingress[]? | .hostname // empty | select(. != "") | ascii_downcase'); then
+                hosts=$(printf '%s\n' "$cfg" | jq -r '.result.config.ingress[]? | .hostname // empty | select(. != "" and (contains("*") | not)) | ascii_downcase'); then
                 printf '%s\n' "$hosts" | sed '/^$/d' | while read -r h; do
                     printf '%s\t%s\n' "$h" "$name"
                 done >>"$tmp/tunnel"

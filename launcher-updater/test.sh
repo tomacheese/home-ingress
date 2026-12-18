@@ -135,7 +135,7 @@ reset_state() {
     echo "$token" >"$work/token"
     echo '[]' >"$work/apps.json"
     echo '[{"id":"t1","name":"tun1"}]' >"$work/tunnels.json"
-    echo '["legacy.example.com","svc-machine1.example.com"]' >"$work/cfg_t1.json"
+    echo '["legacy.example.com","svc-machine1.example.com","*.example.com","*.sub.example.com"]' >"$work/cfg_t1.json"
     cat >"$work/routers_machine1.json" <<'EOJ'
 [
  {"name":"a@docker","rule":"Host(`svc.machine1.example.com`)"},
@@ -194,11 +194,14 @@ cat >"$work/apps.json" <<'EOJ'
  {"id":"b2","type":"bookmark","domain":"svc-machine2.example.com","name":"svc-machine2"},
  {"id":"b3","type":"bookmark","domain":"stale.example.com","name":"x"},
  {"id":"b4","type":"bookmark","domain":"OLD-machine1.example.com","name":"y"},
- {"id":"b5","type":"self_hosted","domain":"other.example.com","name":"z"}
+ {"id":"b5","type":"self_hosted","domain":"other.example.com","name":"z"},
+ {"id":"b6","type":"bookmark","domain":"*.example.com","name":"home-ingress"},
+ {"id":"b7","type":"self_hosted","domain":"*.other.example.com","name":"w"}
 ]
 EOJ
 run_case 5
-[ "$(deletes)" = "b3 b4 " ] || fail "(5) unexpected deletes: '$(deletes)'"
+# ワイルドカードのブックマーク（b6）も消える。bookmark 以外（b7）は対象外
+[ "$(deletes)" = "b3 b4 b6 " ] || fail "(5) unexpected deletes: '$(deletes)'"
 [ "$(posts_count)" = 4 ] || fail "(5) want 4 posts, got $(posts_count)"
 grep -q '"legacy.example.com"\|"svc-machine2.example.com"' "$work/posts.log" && fail "(5) existing bookmark was created again"
 
