@@ -41,6 +41,21 @@ services:
     labels:
       - com.centurylinklabs.watchtower.enable=true
 
+  # App Launcher のブックマークを同期する 1 台だけで有効にする（.env に COMPOSE_PROFILES=launcher-updater）
+  launcher-updater:
+    image: ghcr.io/tomacheese/home-ingress-launcher-updater:latest
+    profiles:
+      - launcher-updater
+    restart: unless-stopped
+    environment:
+      CF_API_TOKEN: ${LAUNCHER_CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      INGRESS_DOMAIN: ${INGRESS_DOMAIN:-}
+      LAUNCHER_MACHINES: ${LAUNCHER_MACHINES:-tomapi nuts orange pine recpi}
+      INTERVAL_SECONDS: ${LAUNCHER_INTERVAL_SECONDS:-600}
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
 networks:
   # Traefik と共有する外部ネットワーク（事前に作成しておく）
   ingress:

@@ -27,11 +27,13 @@ jobs:
           go vet ./...
           go test ./... -race -count=1
       - name: ShellCheck
-        run: shellcheck cloudflared/*.sh ip-updater/*.sh
+        run: shellcheck cloudflared/*.sh ip-updater/*.sh launcher-updater/*.sh
       - name: Wrapper test
         run: sh cloudflared/test.sh
       - name: IP updater test
         run: sh ip-updater/test.sh
+      - name: Launcher updater test
+        run: sh launcher-updater/test.sh
 
   image:
     needs: test
@@ -42,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [caddy, cloudflared, ip-updater]
+        name: [caddy, cloudflared, ip-updater, launcher-updater]
     steps:
       - uses: actions/checkout@v7
       - id: meta
