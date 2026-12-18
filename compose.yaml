@@ -27,7 +27,7 @@ services:
     labels:
       - com.centurylinklabs.watchtower.enable=true
 
-  # 公開 IPv4 を追随させる 1 台だけで有効にする（.env に COMPOSE_PROFILES=ip-updater）
+  # 公開 IPv4 を追随させる出口ごとに 1 台で有効にする（.env に COMPOSE_PROFILES=ip-updater と EGRESS_ID）
   ip-updater:
     image: ghcr.io/tomacheese/home-ingress-ip-updater:latest
     profiles:
@@ -36,6 +36,7 @@ services:
     environment:
       CF_API_TOKEN: ${CF_API_TOKEN:-}
       CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      EGRESS_ID: ${EGRESS_ID:-}
       LIST_NAME: ${LIST_NAME:-home_ip}
       INTERVAL_SECONDS: ${INTERVAL_SECONDS:-300}
     labels:
