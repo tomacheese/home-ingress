@@ -4,13 +4,14 @@ set -eu
 
 dir=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+pids=
+trap 'kill $pids 2>/dev/null || true; rm -rf "$work"' EXIT
 
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 token=dummy-0123
 
 cat >"$work/fake.py" <<'EOP'
-import http.server, json, os, sys
+import http.server, json, os, socket, sys
 
 W = sys.argv[2]
 
@@ -46,6 +47,11 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path == "/ipify":
             code = int(rd("ipify_status", "200"))
             self.send(code, rd("ipify_ip"), "text/plain")
+        elif self.path == "/trace6":
+            self.send(200, "fl=x\nip=%s\nts=1\n" % rd("trace6_ip"), "text/plain")
+        elif self.path == "/ipify6":
+            code = int(rd("ipify6_status", "200"))
+            self.send(code, rd("ipify6_ip"), "text/plain")
         elif self.path.startswith("/client/v4/accounts/acc/gateway/lists?"):
             self.send(200, json.dumps({"success": True, "result": [
                 {"id": "other", "name": "other"}, {"id": "list1", "name": "home_ip"}]}))
@@ -62,14 +68,27 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             self.send(404, "{}")
 
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+class S6(http.server.HTTPServer):
+    address_family = socket.AF_INET6
+
+host = sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1"
+(S6 if ":" in host else http.server.HTTPServer)((host, int(sys.argv[1])), H).serve_forever()
 EOP
 
 python3 "$work/fake.py" "$port" "$work" &
+pids="$!"
+python3 "$work/fake.py" "$port" "$work" ::1 &
+pids="$pids $!"
 i=0
 until wget -q -T 1 -O /dev/null "http://127.0.0.1:$port/trace"; do
 	i=$((i + 1))
 	[ "$i" -gt 50 ] && { echo "FAIL: fake server did not start" >&2; exit 1; }
+	sleep 0.1
+done
+i=0
+until wget -q -T 1 -O /dev/null "http://[::1]:$port/trace6"; do
+	i=$((i + 1))
+	[ "$i" -gt 50 ] && { echo "FAIL: fake server did not start on ::1 (IPv6 loopback is required)" >&2; exit 1; }
 	sleep 0.1
 done
 : >"$work/requests.log"
@@ -82,8 +101,10 @@ run_case() {
 	rm -f "$work/patch_body"
 	echo "$token" >"$work/token"
 	ONCE=1 CF_API_TOKEN="$token" CF_ACCOUNT_ID=acc EGRESS_ID="${EGRESS_ID:-pppoe}" \
+		IPV6_ENABLED="${IPV6_ENABLED:-}" \
 		CF_API_BASE="http://127.0.0.1:$port/client/v4" \
 		TRACE_URL="http://127.0.0.1:$port/trace" IPIFY_URL="http://127.0.0.1:$port/ipify" \
+		TRACE6_URL="http://[::1]:$port/trace6" IPIFY6_URL="http://[::1]:$port/ipify6" \
 		sh "$dir/update.sh" >"$work/out.log" 2>&1
 	rc=$?
 	[ "$rc" = 0 ] || fail "update.sh exited with $rc ($1)"
@@ -168,6 +189,107 @@ for bad in "" foo; do
 	grep -q 'error: EGRESS_ID must be pppoe or ipoe' "$work/out.log" || fail "(k) EGRESS_ID='$bad' must explain"
 	[ ! -s "$work/requests.log" ] || fail "(k) EGRESS_ID='$bad' must not send requests"
 done
+
+# --- IPv6 ---
+# items は IPv4 と共有で、偽サーバーは PATCH を反映しない。IPv6 のケースでは IPv4 を unchanged にするため、
+# 検出値と一致する egress:pppoe の枠を入れておく
+set_state6() {
+	echo "$1" >"$work/trace6_ip"
+	echo "$2" >"$work/ipify6_ip"
+	echo "${3:-200}" >"$work/ipify6_status"
+}
+run6() {
+	IPV6_ENABLED=1
+	run_case "$@"
+	IPV6_ENABLED=
+}
+V4='{"value":"192.0.2.1/32","description":"'$P'"}'
+V6=egress:ipv6
+tracked() { grep -q "$1" "$work/requests.log" || fail "$2: $1 was not requested"; }
+skipped6() {
+	[ "$(patches)" = 0 ] || fail "$1 must not patch"
+	tracked /trace6 "$1"
+	grep -q 'skip: could not detect a consistent public IPv6 prefix' "$work/out.log" || fail "$1 must log skip"
+}
+
+# (l) IPV6_ENABLED が未設定なら、IPv6 の検出先に触れない
+set_state 192.0.2.1 192.0.2.1 200 "[$V4]"
+set_state6 2001:db8:1:2::1 2001:db8:1:2::1
+run_case l
+[ "$(patches)" = 0 ] || fail "(l) must not patch"
+grep -q '/trace6\|/ipify6' "$work/requests.log" && fail "(l) must not request IPv6 endpoints"
+
+# (m) 枠が無い → /64 を追加する。IPv4 の枠には触れない
+set_state 192.0.2.1 192.0.2.1 200 "[$V4]"
+set_state6 2001:db8:1:2::1 2001:db8:1:2::1
+run6 m
+[ "$(patches)" = 1 ] || fail "(m) must patch once"
+body_is '{"append":[{"description":"egress:ipv6","value":"2001:db8:1:2::/64"}],"remove":[]}' m
+grep -q 'auth=bad' "$work/requests.log" && fail "(m) bad auth header"
+
+# (n) 枠が一致 → 書き換えない
+set_state 192.0.2.1 192.0.2.1 200 "[$V4,{\"value\":\"2001:db8:1:2::/64\",\"description\":\"$V6\"}]"
+run6 n
+[ "$(patches)" = 0 ] || fail "(n) must not patch"
+grep -q 'unchanged: 2001:db8:1:2::/64 (egress:ipv6)' "$work/out.log" || fail "(n) must log unchanged"
+
+# (o) 枠が古い値 → egress:ipv6 の枠だけ差し替える。IPv4 の枠は remove に入らない
+set_state 192.0.2.1 192.0.2.1 200 "[$V4,{\"value\":\"2001:db8:9:9::/64\",\"description\":\"$V6\"}]"
+run6 o
+[ "$(patches)" = 1 ] || fail "(o) must patch once"
+body_is '{"append":[{"description":"egress:ipv6","value":"2001:db8:1:2::/64"}],"remove":["2001:db8:9:9::/64"]}' o
+
+# (p) 2 か所が不一致、または片方が 5xx → 書き換えない
+set_state 192.0.2.1 192.0.2.1 200 "[$V4]"
+set_state6 2001:db8:1:2::1 2001:db8:1:2::2
+run6 p1
+skipped6 p1
+set_state6 2001:db8:1:2::1 2001:db8:1:2::1 503
+run6 p2
+skipped6 p2
+
+# (q) ULA とリンクローカルは対象にしない
+for a in fd00::1 fe80::1; do
+	set_state6 "$a" "$a"
+	run6 "q $a"
+	skipped6 "q $a"
+done
+
+# (r) 省略形・先頭の 0・大文字は同じ正規形になる
+while read -r in want; do
+	set_state6 "$in" "$in"
+	run6 "r $in"
+	body_is '{"append":[{"description":"egress:ipv6","value":"'"$want"'"}],"remove":[]}' "r $in"
+done <<'EOL'
+2001:DB8:0:0:1::5 2001:db8::/64
+2001:db8:0:1::1 2001:db8:0:1::/64
+2001:0db8:0001:0002:0003:0004:0005:0006 2001:db8:1:2::/64
+EOL
+
+# (s) ゾーン ID・埋め込み IPv4・グループが多すぎる値・: が 3 つ続く値は対象にしない
+for a in 2001:db8::1%eth0 ::ffff:192.0.2.1 2001:db8:1:2:3:4:5:6:7 2001:db8:::1; do
+	set_state6 "$a" "$a"
+	run6 "s $a"
+	skipped6 "s $a"
+done
+
+# (t) 片方の失敗がもう片方を止めない
+set_state 192.0.2.1 192.0.2.2 200 '[]'
+set_state6 2001:db8:1:2::1 2001:db8:1:2::1
+run6 t1
+[ "$(patches)" = 1 ] || fail "(t1) must patch once"
+body_is '{"append":[{"description":"egress:ipv6","value":"2001:db8:1:2::/64"}],"remove":[]}' t1
+set_state 192.0.2.1 192.0.2.1 200 '[{"value":"203.0.113.5/32","description":"'$P'"}]'
+set_state6 2001:db8:1:2::1 2001:db8:1:2::2
+run6 t2
+[ "$(patches)" = 1 ] || fail "(t2) must patch once"
+body_is '{"append":[{"description":"egress:pppoe","value":"192.0.2.1/32"}],"remove":["203.0.113.5/32"]}' t2
+
+# (u) EGRESS_ID=ipoe でも IPv6 の枠は egress:ipv6
+set_state 192.0.2.1 192.0.2.1 200 '[{"value":"192.0.2.1/32","description":"'$I'"}]'
+set_state6 2001:db8:1:2::1 2001:db8:1:2::1
+EGRESS_ID=ipoe run6 u
+body_is '{"append":[{"description":"egress:ipv6","value":"2001:db8:1:2::/64"}],"remove":[]}' u
 
 # 必須の環境変数が無いと終了する
 if EGRESS_ID=pppoe CF_ACCOUNT_ID=acc sh "$dir/update.sh" >/dev/null 2>&1; then fail "missing CF_API_TOKEN must fail"; fi
