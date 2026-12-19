@@ -66,7 +66,7 @@ Caddy から先の区間は必ず TLS です。証明書を持つのは Cloudfla
 |---|---|---|
 | `cloudflared` | トンネルのコネクタ。起動ラッパーが Caddy の疎通を見て、届かなくなったら cloudflared を止める | `ghcr.io/tomacheese/home-ingress-cloudflared` |
 | `caddy` | 名前の解釈と振り分け。自作モジュール入り | `ghcr.io/tomacheese/home-ingress-caddy` |
-| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストの自分の出口の枠へ反映する（出口ごとに 1 台） | `ghcr.io/tomacheese/home-ingress-ip-updater` |
+| `ip-updater` | 自宅の公開 IPv4 を Zero Trust の IP リストの自分の出口の枠へ反映する（出口ごとに 1 台）。有効にした 1 台は、公開 IPv6 の /64 も専用の枠へ反映する | `ghcr.io/tomacheese/home-ingress-ip-updater` |
 | `launcher-updater` | Cloudflare Access の App Launcher のブックマークを、トンネルの ingress ホスト名と各マシンの Traefik のルーターから同期する（有効にする 1 台だけ） | `ghcr.io/tomacheese/home-ingress-launcher-updater` |
 
 すべて Watchtower（`nicholas-fedor/watchtower`）の対象ラベル（`com.centurylinklabs.watchtower.enable=true`）を付けています。イメージは GitHub Actions が毎週作り直し、Caddy 本体と cloudflared の更新を取り込みます。
@@ -101,6 +101,7 @@ docker compose up -d
 | `HOST_OVERRIDES` | いいえ | 外側の名前から内側の名前への対応付け（`外側=内側` をカンマ区切り）。既定は空 |
 | `COMPOSE_PROFILES` | いいえ | IP 更新を置くマシンだけ `ip-updater`、ブックマーク同期を置く 1 台だけ `launcher-updater`（両方なら `ip-updater,launcher-updater`） |
 | `EGRESS_ID` | IP 更新のみ | このマシンの出口の種類。`pppoe` または `ipoe` |
+| `IPV6_ENABLED` | いいえ | `1` のとき、公開 IPv6 の /64 も IP リストの `egress:ipv6` の枠へ反映する。全体で 1 台だけ有効にする。既定は無効 |
 | `CF_API_TOKEN` | IP 更新のみ | API トークン。権限は Zero Trust の Write だけにし、DNS の編集権限は付けない |
 | `CF_ACCOUNT_ID` | IP 更新・ブックマーク同期 | Cloudflare のアカウント ID |
 | `LIST_NAME` | いいえ | 更新する IP リスト名。既定は `home_ip` |
@@ -139,6 +140,17 @@ docker compose up -d
 - 引き継げなかった古い無コメントのアイテムは残ります。不要なら手で消してください
 - 配置は、PPPoE の出口のマシンに `EGRESS_ID=pppoe`、IPoE の出口のマシンに `EGRESS_ID=ipoe` を入れ、どちらも `COMPOSE_PROFILES=ip-updater` にします
 
+IPv6 で接続する端末は、送信元が IPv6 のプレフィックスになるため、IPv4 の枠では判定に当たりません。そのため、`IPV6_ENABLED=1` を入れたマシンの `ip-updater` は、次の枠も更新します。
+
+| 対象 | コメント | 値の例 |
+|---|---|---|
+| 公開 IPv6 の上位 64 ビット | `egress:ipv6` | `2001:db8:1:2::/64` |
+
+- `EGRESS_ID` とは無関係です。PPPoE と IPoE のどちらのマシンでも有効にできますが、有効にするのは全体で 1 台だけです。複数台で有効にすると、検出するプレフィックスが違えば、枠を交互に書き換えます
+- 検出は IPv6 経由で、Cloudflare の trace と ipify の 2 か所が一致したときだけ採用します。グローバルユニキャスト（`2000::/3`）以外（ULA、リンクローカルなど）は対象にしません
+- `ip-updater` は、ホストのグローバル IPv6 を検出するため、ホストのネットワーク（`network_mode: host`）で動きます。Docker の既定のブリッジのコンテナは IPv6 の出口を持たないためです。ホストにグローバル IPv6 が無いときは、`skip: could not detect a consistent public IPv6 prefix` をログに出し、IPv4 の更新だけを続けます
+- 止めるときは `IPV6_ENABLED` を外します。リストに残った `egress:ipv6` のアイテムは手で消してください
+
 ### サービスの追加
 
 サービス側のコンテナに、内側の名前の Host ルールと、エントリポイント（`websecure`）の Traefik ラベルを付けるだけです。Caddy と Cloudflare 側は触りません。旧名を残したいときは、DNS に旧名の CNAME（行き先は外側の名前）を 1 件足します。
@@ -146,7 +158,7 @@ docker compose up -d
 ## 障害時の動き
 
 - Caddy だけが壊れたとき：ラッパーが cloudflared を止め、そのマシンのコネクタがトンネルから外れます。Caddy に届くようになれば、cloudflared を起動し直します
-- IP 更新に失敗したとき：リストは前回の値のまま残り、次の回に再試行します。公開 IPv4 の検出が 2 か所で一致しない回は、書き換えません
+- IP 更新に失敗したとき：リストは前回の値のまま残り、次の回に再試行します。公開 IPv4（`IPV6_ENABLED=1` のときは公開 IPv6 も）の検出が 2 か所で一致しない回は、その枠を書き換えません。IPv4 と IPv6 は別々に更新し、片方の失敗がもう片方を止めません
 - 検出した値を別の枠（または別のコメント付きアイテム）が持っているとき：リストは書き換えず、`error: ... is already held by another entry` をログに出します。リストを見て直してください
 - ブックマーク同期で、取得の一部に失敗したとき：その回は削除せず、取得できた分だけ作成します。次の回に再試行します
 - どのコネクタに着地するかは Cloudflare 側が決めます。Caddy のアクセスログ（標準出力の JSON）で、着地したコネクタを確認できます

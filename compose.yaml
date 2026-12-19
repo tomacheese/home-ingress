@@ -27,15 +27,19 @@ services:
       - com.centurylinklabs.watchtower.enable=true
 
   # 公開 IPv4 を追随させる出口ごとに 1 台で有効にする（.env に COMPOSE_PROFILES=ip-updater と EGRESS_ID）
+  # IPv6 の /64 も追随させるときは、1 台だけ IPV6_ENABLED=1 にする
+  # ホストのグローバル IPv6 を検出するため、このサービスだけホストのネットワークで動かす（既定のブリッジのコンテナは IPv6 の出口を持たない）
   ip-updater:
     image: ghcr.io/tomacheese/home-ingress-ip-updater:latest
     profiles:
       - ip-updater
     restart: unless-stopped
+    network_mode: host
     environment:
       CF_API_TOKEN: ${CF_API_TOKEN:-}
       CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
       EGRESS_ID: ${EGRESS_ID:-}
+      IPV6_ENABLED: ${IPV6_ENABLED:-}
       LIST_NAME: ${LIST_NAME:-home_ip}
       INTERVAL_SECONDS: ${INTERVAL_SECONDS:-300}
     labels:
