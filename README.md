@@ -132,7 +132,7 @@ IPv6 で接続する端末は、送信元が IPv6 のプレフィックスにな
 
 - `EGRESS_ID` とは無関係です。PPPoE と IPoE のどちらのマシンでも有効にできますが、有効にするのは全体で 1 台だけです。複数台で有効にすると、検出するプレフィックスが違えば、枠を交互に書き換えます
 - 検出は IPv6 経由で、Cloudflare の trace と ipify の 2 か所が一致したときだけ採用します。グローバルユニキャスト（`2000::/3`）以外（ULA、リンクローカルなど）は対象にしません
-- `ip-updater` のコンテナが IPv6 で外部に出られる必要があります。Docker の既定のブリッジは IPv6 を持たないため、Docker デーモンで IPv6 を有効にしてください。出られないときは、`skip: could not detect a consistent public IPv6 prefix` をログに出し、IPv4 の更新だけを続けます
+- `ip-updater` は、ホストのグローバル IPv6 を検出するため、ホストのネットワーク（`network_mode: host`）で動きます。Docker の既定のブリッジのコンテナは IPv6 の出口を持たないためです。ホストにグローバル IPv6 が無いときは、`skip: could not detect a consistent public IPv6 prefix` をログに出し、IPv4 の更新だけを続けます
 - 止めるときは `IPV6_ENABLED` を外します。リストに残った `egress:ipv6` のアイテムは手で消してください
 
 ### サービスの追加
