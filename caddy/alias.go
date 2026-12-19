@@ -3,6 +3,7 @@ package ingress
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -42,6 +43,10 @@ type Alias struct {
 	Domain string `json:"domain,omitempty"`
 	// CacheTTL は正引き結果を保持する時間。既定は 60 秒。
 	CacheTTL caddy.Duration `json:"cache_ttl,omitempty"`
+	// Overrides は外側の名前（{ラベル}.{ドメイン}）から内側の名前への対応。
+	// 通常の解釈（CNAME の正引きと、ハイフンでの分割）より先に評価する。
+	// 内側の名前は {マシン}.{ドメイン} または {サービス}.{マシン}.{ドメイン}。
+	Overrides map[string]string `json:"overrides,omitempty"`
 
 	lookupCNAME func(ctx context.Context, host string) (string, error)
 	now         func() time.Time
@@ -75,6 +80,14 @@ func (a *Alias) Provision(caddy.Context) error {
 func (a *Alias) Validate() error {
 	if a.Domain == "" {
 		return errors.New("ingress_alias: domain is required")
+	}
+	for outer, inner := range a.Overrides {
+		if _, ok := splitHost(outer, a.Domain); !ok {
+			return fmt.Errorf("ingress_alias: override %q is not a single label under the domain", outer)
+		}
+		if _, ok := innerMachine(inner, a.Domain); !ok {
+			return fmt.Errorf("ingress_alias: override target %q is not {machine}.{domain} or {service}.{machine}.{domain}", inner)
+		}
 	}
 	return nil
 }
@@ -113,6 +126,13 @@ func (a *Alias) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	if !ok {
 		return caddyhttp.Error(http.StatusNotFound, errors.New("host is not a single label under the domain"))
 	}
+	if inner, ok := a.Overrides[label+"."+a.Domain]; ok {
+		machine, _ := innerMachine(inner, a.Domain) // Validate 済み
+		ctx := r.Context()
+		caddyhttp.SetVar(ctx, "ingress.machine", machine)
+		caddyhttp.SetVar(ctx, "ingress.inner", inner)
+		return next.ServeHTTP(w, r)
+	}
 	target, err := a.resolve(r.Context(), label+"."+a.Domain)
 	if err != nil {
 		return caddyhttp.Error(http.StatusBadGateway, err)
@@ -133,7 +153,7 @@ func (a *Alias) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	return next.ServeHTTP(w, r)
 }
 
-// UnmarshalCaddyfile は `ingress_alias { domain <ドメイン>; cache_ttl <期間> }` を読む。
+// UnmarshalCaddyfile は `ingress_alias { domain <ドメイン>; cache_ttl <期間>; overrides <外側の名前>=<内側の名前>,... }` を読む。
 func (a *Alias) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	d.Next()
 	if d.NextArg() {
@@ -155,9 +175,45 @@ func (a *Alias) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				return d.Errf("invalid cache_ttl: %v", err)
 			}
 			a.CacheTTL = caddy.Duration(v)
+		case "overrides":
+			// 環境変数が空のとき、引数は無い
+			args := d.RemainingArgs()
+			if len(args) > 1 {
+				return d.ArgErr()
+			}
+			if len(args) == 1 {
+				if err := a.addOverrides(args[0]); err != nil {
+					return d.Err(err.Error())
+				}
+			}
 		default:
 			return d.Errf("unknown subdirective %q", d.Val())
 		}
+	}
+	return nil
+}
+
+// addOverrides は `外側の名前=内側の名前` をカンマで並べた文字列を Overrides に足す。
+// 名前は小文字にし、空の要素は読み飛ばす。同じ外側の名前の重複は拒否する。
+func (a *Alias) addOverrides(csv string) error {
+	for _, pair := range strings.Split(csv, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		outer, inner, ok := strings.Cut(pair, "=")
+		outer = strings.ToLower(strings.TrimSpace(outer))
+		inner = strings.ToLower(strings.TrimSpace(inner))
+		if !ok || outer == "" || inner == "" {
+			return fmt.Errorf("invalid override %q: want <outer>=<inner>", pair)
+		}
+		if _, dup := a.Overrides[outer]; dup {
+			return fmt.Errorf("duplicate override for %q", outer)
+		}
+		if a.Overrides == nil {
+			a.Overrides = map[string]string{}
+		}
+		a.Overrides[outer] = inner
 	}
 	return nil
 }

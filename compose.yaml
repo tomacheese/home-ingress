@@ -18,6 +18,7 @@ services:
       - 1.1.1.1
     environment:
       INGRESS_DOMAIN: ${INGRESS_DOMAIN:?INGRESS_DOMAIN is required}
+      HOST_OVERRIDES: ${HOST_OVERRIDES:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     networks:

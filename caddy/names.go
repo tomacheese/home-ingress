@@ -46,3 +46,21 @@ func parseLabel(label string) (service, machine string, ok bool) {
 	}
 	return label[:i], label[i+1:], true
 }
+
+// innerMachine は内側の名前 {マシン}.{ドメイン} または {サービス}.{マシン}.{ドメイン} からマシン名を取り出す。
+func innerMachine(inner, domain string) (machine string, ok bool) {
+	rest, found := strings.CutSuffix(strings.ToLower(inner), "."+strings.ToLower(domain))
+	if !found {
+		return "", false
+	}
+	labels := strings.Split(rest, ".")
+	if len(labels) > 2 {
+		return "", false
+	}
+	for _, l := range labels {
+		if !validLabel(l) {
+			return "", false
+		}
+	}
+	return labels[len(labels)-1], true
+}
